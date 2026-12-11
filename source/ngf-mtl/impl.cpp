@@ -2162,6 +2162,33 @@ void ngf_cmd_dispatch(
                                                 MTL::Size::Make(threadgroup_size[0], threadgroup_size[1], threadgroup_size[2]));
 }
 
+void ngf_cmd_dispatch_indirect(
+    ngf_compute_encoder enc,
+    const ngf_buffer    indirect_buf,
+    size_t              offset) NGF_NOEXCEPT {
+  auto cmd_buf = NGFMTL_ENC2CMDBUF(enc);
+  assert(cmd_buf->active_cce);
+  if (!cmd_buf->active_cce) {
+    NGFI_DIAG_ERROR(
+        "Attempt to perform an indirect compute dispatch without an active "
+        "compute encoder.");
+    return;
+  }
+  assert(cmd_buf->active_compute_pipe);
+  if (!cmd_buf->active_compute_pipe) {
+    NGFI_DIAG_ERROR(
+        "Attempt to perform an indirect compute dispatch without a bound "
+        "compute pipeline.");
+    return;
+  }
+  const uint32_t* threadgroup_size =
+      cmd_buf->active_compute_pipe->niceshade_metadata.threadgroup_size;
+  cmd_buf->active_cce->dispatchThreadgroups(
+      indirect_buf->mtl_buffer.get(),
+      offset,
+      MTL::Size::Make(threadgroup_size[0], threadgroup_size[1], threadgroup_size[2]));
+}
+
 void ngf_cmd_bind_gfx_pipeline(ngf_render_encoder enc, const ngf_graphics_pipeline pipeline)
     NGF_NOEXCEPT {
   auto buf = NGFMTL_ENC2CMDBUF(enc);
@@ -2230,6 +2257,26 @@ void ngf_cmd_draw(
         ninstances,
         0,
         0);
+  }
+}
+
+void ngf_cmd_draw_indirect(
+    ngf_render_encoder enc,
+    bool               indexed,
+    const ngf_buffer   indirect_buf,
+    size_t             offset) NGF_NOEXCEPT {
+  auto               buf       = NGFMTL_ENC2CMDBUF(enc);
+  MTL::PrimitiveType prim_type = buf->active_gfx_pipe->primitive_type;
+  if (!indexed) {
+    buf->active_rce->drawPrimitives(prim_type, indirect_buf->mtl_buffer.get(), offset);
+  } else {
+    buf->active_rce->drawIndexedPrimitives(
+        prim_type,
+        buf->bound_index_buffer_type,
+        buf->bound_index_buffer.get(),
+        buf->bound_index_buffer_offset,
+        indirect_buf->mtl_buffer.get(),
+        offset);
   }
 }
 

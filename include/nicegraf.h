@@ -2075,8 +2075,8 @@ typedef enum ngf_buffer_usage {
    * The buffer may be bound as a storage buffer. */
   NGF_BUFFER_USAGE_STORAGE_BUFFER = 0x40,
 
-  NGF_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT = 0x80,
-  NGF_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT = 0x100,
+  NGF_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT                        = 0x80,
+  NGF_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT               = 0x100,
   NGF_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT = 0x200,
 
   /** \ingroup ngf
@@ -2084,7 +2084,11 @@ typedef enum ngf_buffer_usage {
    * The backing allocation is dedicated (not suballocated) and its memory handle
    * can be queried with backend-specific handle getters.
    * Currently only supported by the Vulkan backend. */
-  NGF_BUFFER_USAGE_EXPORTABLE = 0x400
+  NGF_BUFFER_USAGE_EXPORTABLE = 0x400,
+
+  /** \ingroup ngf
+   * The buffer may be used as a source of indirect draw or dispatch arguments. */
+  NGF_BUFFER_USAGE_INDIRECT_BUFFER = 0x800
 
 } ngf_buffer_usage;
 
@@ -3412,6 +3416,19 @@ void ngf_cmd_draw(
 
 /**
  * \ingroup ngf
+ * Records an indirect draw command reading arguments from `indirect_buf` at `offset`.
+ * Non-indexed layout: { uint32_t vertexCount, instanceCount, firstVertex, firstInstance } (16 B).
+ * Indexed layout: { uint32_t indexCount, instanceCount, firstIndex, int32_t vertexOffset, uint32_t
+ * firstInstance } (20 B).
+ */
+void ngf_cmd_draw_indirect(
+    ngf_render_encoder enc,
+    bool               indexed,
+    const ngf_buffer   indirect_buf,
+    size_t             offset) NGF_NOEXCEPT;
+
+/**
+ * \ingroup ngf
  *
  * Encodes a compute shader dispatch.
  * This command is not supported by draw-type buffers.
@@ -3426,6 +3443,16 @@ void ngf_cmd_dispatch(
     uint32_t            x_threadgroups,
     uint32_t            y_threadgroups,
     uint32_t            z_threadgroups) NGF_NOEXCEPT;
+
+/**
+ * \ingroup ngf
+ * Records an indirect compute dispatch reading { uint32_t x, y, z } (12 B) from `indirect_buf` at
+ * `offset`.
+ */
+void ngf_cmd_dispatch_indirect(
+    ngf_compute_encoder enc,
+    const ngf_buffer    indirect_buf,
+    size_t              offset) NGF_NOEXCEPT;
 
 /**
  * \ingroup ngf

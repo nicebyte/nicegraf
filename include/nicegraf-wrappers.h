@@ -289,12 +289,27 @@ static inline void cmd_draw(
   ngf_cmd_draw(enc, indexed, first_element, nelements, ninstances);
 }
 
+static inline void cmd_draw_indirect(
+    unowned_render_encoder enc,
+    bool                   indexed,
+    unowned_buffer         indirect_buf,
+    size_t                 offset) noexcept {
+  ngf_cmd_draw_indirect(enc, indexed, indirect_buf, offset);
+}
+
 static inline void cmd_dispatch(
     unowned_compute_encoder enc,
     uint32_t                x_threadgroups,
     uint32_t                y_threadgroups,
     uint32_t                z_threadgroups) noexcept {
   ngf_cmd_dispatch(enc, x_threadgroups, y_threadgroups, z_threadgroups);
+}
+
+static inline void cmd_dispatch_indirect(
+    unowned_compute_encoder enc,
+    unowned_buffer          indirect_buf,
+    size_t                  offset) noexcept {
+  ngf_cmd_dispatch_indirect(enc, indirect_buf, offset);
 }
 
 static inline void cmd_copy_buffer(
