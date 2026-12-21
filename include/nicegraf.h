@@ -3416,10 +3416,39 @@ void ngf_cmd_draw(
 
 /**
  * \ingroup ngf
- * Records an indirect draw command reading arguments from `indirect_buf` at `offset`.
- * Non-indexed layout: { uint32_t vertexCount, instanceCount, firstVertex, firstInstance } (16 B).
- * Indexed layout: { uint32_t indexCount, instanceCount, firstIndex, int32_t vertexOffset, uint32_t
- * firstInstance } (20 B).
+ *
+ * Executes a single draw whose parameters are read from a buffer.
+ * This command is not supported by compute-type command buffers.
+ *
+ * For non-indexed draws, `indirect_buf` must contain the following at `offset` (16 bytes):
+ *
+ * ```
+ * uint32_t vertex_count;
+ * uint32_t instance_count;
+ * uint32_t first_vertex;
+ * uint32_t first_instance;
+ * ```
+ *
+ * For indexed draws, it must contain the following at `offset` (20 bytes):
+ *
+ * ```
+ * uint32_t index_count;
+ * uint32_t instance_count;
+ * uint32_t first_index;
+ * int32_t  vertex_offset;
+ * uint32_t first_instance;
+ * ```
+ *
+ * `first_index` is relative to the offset passed to \ref ngf_cmd_bind_index_buffer, and
+ * `vertex_offset` is added to each index before fetching vertex attributes.
+ *
+ * @param enc The render encoder to record the command into.
+ * @param indexed Indicates whether the draw uses the index buffer bound with \ref
+ *                ngf_cmd_bind_index_buffer.
+ * @param indirect_buf The buffer to read the draw parameters from. Must have been created with
+ *                     \ref NGF_BUFFER_USAGE_INDIRECT_BUFFER.
+ * @param offset The offset in `indirect_buf` at which the draw parameters start (in bytes). Must
+ *               be a multiple of 4.
  */
 void ngf_cmd_draw_indirect(
     ngf_render_encoder enc,
@@ -3446,8 +3475,23 @@ void ngf_cmd_dispatch(
 
 /**
  * \ingroup ngf
- * Records an indirect compute dispatch reading { uint32_t x, y, z } (12 B) from `indirect_buf` at
- * `offset`.
+ *
+ * Encodes a compute shader dispatch whose threadgroup counts are read from a buffer.
+ * This command is not supported by draw-type command buffers.
+ *
+ * `indirect_buf` must contain the following at `offset` (12 bytes):
+ *
+ * ```
+ * uint32_t x_threadgroups;
+ * uint32_t y_threadgroups;
+ * uint32_t z_threadgroups;
+ * ```
+ *
+ * @param enc The encoder to record the command into.
+ * @param indirect_buf The buffer to read the threadgroup counts from. Must have been created with
+ *                     \ref NGF_BUFFER_USAGE_INDIRECT_BUFFER.
+ * @param offset The offset in `indirect_buf` at which the threadgroup counts start (in bytes).
+ *               Must be a multiple of 4.
  */
 void ngf_cmd_dispatch_indirect(
     ngf_compute_encoder enc,
