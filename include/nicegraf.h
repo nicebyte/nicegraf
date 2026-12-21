@@ -2087,7 +2087,8 @@ typedef enum ngf_buffer_usage {
   NGF_BUFFER_USAGE_EXPORTABLE = 0x400,
 
   /** \ingroup ngf
-   * The buffer may be used as a source of indirect draw or dispatch arguments. */
+   * The buffer may be used as a source of indirect draw or dispatch arguments.
+   * See \ref ngf_cmd_draw_indirect and \ref ngf_cmd_dispatch_indirect for details. */
   NGF_BUFFER_USAGE_INDIRECT_BUFFER = 0x800
 
 } ngf_buffer_usage;
@@ -3453,7 +3454,7 @@ void ngf_cmd_draw(
 void ngf_cmd_draw_indirect(
     ngf_render_encoder enc,
     bool               indexed,
-    const ngf_buffer   indirect_buf,
+    ngf_buffer         indirect_buf,
     size_t             offset) NGF_NOEXCEPT;
 
 /**
@@ -3493,10 +3494,8 @@ void ngf_cmd_dispatch(
  * @param offset The offset in `indirect_buf` at which the threadgroup counts start (in bytes).
  *               Must be a multiple of 4.
  */
-void ngf_cmd_dispatch_indirect(
-    ngf_compute_encoder enc,
-    const ngf_buffer    indirect_buf,
-    size_t              offset) NGF_NOEXCEPT;
+void ngf_cmd_dispatch_indirect(ngf_compute_encoder enc, ngf_buffer indirect_buf, size_t offset)
+    NGF_NOEXCEPT;
 
 /**
  * \ingroup ngf
