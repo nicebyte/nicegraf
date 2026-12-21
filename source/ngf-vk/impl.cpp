@@ -4937,6 +4937,7 @@ ngf_get_device_list(const ngf_device** devices, uint32_t* ndevices) NGF_NOEXCEPT
         ngfdevinfo->required_features = VkPhysicalDeviceFeatures {
             .imageCubeArray                       = enable_cubemap_arrays,
             .independentBlend                     = VK_TRUE,
+            .drawIndirectFirstInstance            = VK_TRUE,
             .depthBiasClamp                       = VK_TRUE,
             .samplerAnisotropy                    = VK_TRUE,
             .shaderStorageImageReadWithoutFormat  = VK_TRUE,
