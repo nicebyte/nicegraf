@@ -405,6 +405,7 @@ enum ngfvk_render_cmd_type {
   NGFVK_RENDER_CMD_BIND_INDEX_BUFFER,
   NGFVK_RENDER_CMD_SET_DEPTH_BIAS,
   NGFVK_RENDER_CMD_DRAW,
+  NGFVK_RENDER_CMD_DRAW_INDIRECT,
 };
 
 struct ngfvk_barrier_data {
@@ -442,6 +443,11 @@ struct ngfvk_render_cmd {
       uint32_t ninstances;
       bool     indexed;
     } draw;
+    struct {
+      ngf_buffer indirect_buf;
+      size_t     offset;
+      bool       indexed;
+    } draw_indirect;
     struct {
       float const_factor;
       float slope_factor;
@@ -989,6 +995,7 @@ static VkBufferUsageFlags get_vk_buffer_usage(uint32_t usage) {
     flags |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR;
   if (usage & NGF_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT)
     flags |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+  if (usage & NGF_BUFFER_USAGE_INDIRECT_BUFFER) flags |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
   return flags;
 }
 
@@ -3763,6 +3770,8 @@ static inline uint32_t ngfvk_stage_idx(VkPipelineStageFlagBits bit) {
     return 6;
   case VK_PIPELINE_STAGE_TRANSFER_BIT:
     return 7;
+  case VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT:
+    return 8;
   default:
     assert(false);
   }
@@ -3793,6 +3802,8 @@ static inline uint32_t ngfvk_access_idx(VkAccessFlagBits bit) {
     return 0u;
   case VK_ACCESS_TRANSFER_WRITE_BIT:
     return 1u;
+  case VK_ACCESS_INDIRECT_COMMAND_READ_BIT:
+    return 0u;
   default:
     assert(false);
   }
@@ -3811,8 +3822,9 @@ static uint32_t ngfvk_per_stage_access_mask(const ngfvk_sync_barrier_masks* barr
       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
           VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,  // LATE_FRAGMENT_TESTS
       VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
-          VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,                   // COLOR_ATTACHMENT_OUTPUT
-      VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT  // TRANSFER
+          VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,                    // COLOR_ATTACHMENT_OUTPUT
+      VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,  // TRANSFER
+      VK_ACCESS_INDIRECT_COMMAND_READ_BIT                          // DRAW_INDIRECT
   };
   static const uint32_t bits_per_stage = 3u;
 
@@ -4486,6 +4498,28 @@ static void ngfvk_cmd_buf_record_render_cmds(
       }
       break;
     }
+    case NGFVK_RENDER_CMD_DRAW_INDIRECT: {
+      ngfvk_execute_pending_binds(buf);
+
+      const VkBuffer vk_indirect_buf =
+          (VkBuffer)cmd->data.draw_indirect.indirect_buf->alloc.obj_handle;
+      if (cmd->data.draw_indirect.indexed) {
+        vkCmdDrawIndexedIndirect(
+            buf->vk_cmd_buffer,
+            vk_indirect_buf,
+            cmd->data.draw_indirect.offset,
+            1u,
+            0u);
+      } else {
+        vkCmdDrawIndirect(
+            buf->vk_cmd_buffer,
+            vk_indirect_buf,
+            cmd->data.draw_indirect.offset,
+            1u,
+            0u);
+      }
+      break;
+    }
     default:
       assert(false);
     }
@@ -4903,6 +4937,7 @@ ngf_get_device_list(const ngf_device** devices, uint32_t* ndevices) NGF_NOEXCEPT
         ngfdevinfo->required_features = VkPhysicalDeviceFeatures {
             .imageCubeArray                       = enable_cubemap_arrays,
             .independentBlend                     = VK_TRUE,
+            .drawIndirectFirstInstance            = VK_TRUE,
             .depthBiasClamp                       = VK_TRUE,
             .samplerAnisotropy                    = VK_TRUE,
             .shaderStorageImageReadWithoutFormat  = VK_TRUE,
@@ -5834,18 +5869,27 @@ extern "C" void ngf_destroy_render_target(ngf_render_target target) NGF_NOEXCEPT
     NGFI_FREE(target);
   }
 }
-extern "C" void ngf_cmd_dispatch(
-    ngf_compute_encoder enc,
-    uint32_t            x_threadgroups,
-    uint32_t            y_threadgroups,
-    uint32_t            z_threadgroups) NGF_NOEXCEPT {
-  ngf_cmd_buffer cmd_buf = NGFVK_ENC2CMDBUF(enc);
 
+static void ngfvk_commit_dispatch_sync_reqs(ngf_cmd_buffer cmd_buf, ngf_buffer indirect_buf) {
   ngfi::tmp_arena().reset();
 
   // Prepare a batch of sync requests by scanning all pending bind operations.
   ngfvk_sync_req_batch sync_req_batch;
-  ngfvk_sync_req_batch_init(cmd_buf->npending_bind_ops, &sync_req_batch);
+  ngfvk_sync_req_batch_init(cmd_buf->npending_bind_ops + 1u, &sync_req_batch);
+
+  if (indirect_buf) {
+    const ngfvk_sync_req indirect_buf_sync_req = {
+        .barrier_masks =
+            {.access_mask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+             .stage_mask  = VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT},
+        .layout = VK_IMAGE_LAYOUT_UNDEFINED};
+    const ngfvk_sync_res indirect_buf_res = ngfvk_sync_res_from_buf(indirect_buf);
+    ngfvk_sync_req_batch_add_with_lookup(
+        &sync_req_batch,
+        cmd_buf,
+        &indirect_buf_res,
+        &indirect_buf_sync_req);
+  }
 
   for (const ngf_resource_bind_op& bind_op_ref : cmd_buf->pending_bind_ops) {
     const ngf_resource_bind_op* bind_op  = &bind_op_ref;
@@ -5860,6 +5904,15 @@ extern "C" void ngf_cmd_dispatch(
 
   // Emit the necessary barriers prior to dispatch.
   ngfvk_sync_req_batch_commit(&sync_req_batch, cmd_buf);
+}
+
+extern "C" void ngf_cmd_dispatch(
+    ngf_compute_encoder enc,
+    uint32_t            x_threadgroups,
+    uint32_t            y_threadgroups,
+    uint32_t            z_threadgroups) NGF_NOEXCEPT {
+  ngf_cmd_buffer cmd_buf = NGFVK_ENC2CMDBUF(enc);
+  ngfvk_commit_dispatch_sync_reqs(cmd_buf, NULL);
 
   // Allocate and write descriptor sets.
   ngfvk_execute_pending_binds(cmd_buf);
@@ -5867,21 +5920,38 @@ extern "C" void ngf_cmd_dispatch(
   vkCmdDispatch(cmd_buf->vk_cmd_buffer, x_threadgroups, y_threadgroups, z_threadgroups);
 }
 
-extern "C" void ngf_cmd_draw(
-    ngf_render_encoder enc,
-    bool               indexed,
-    uint32_t           first_element,
-    uint32_t           nelements,
-    uint32_t           ninstances) NGF_NOEXCEPT {
+extern "C" void
+ngf_cmd_dispatch_indirect(ngf_compute_encoder enc, const ngf_buffer indirect_buf, size_t offset)
+    NGF_NOEXCEPT {
   ngf_cmd_buffer cmd_buf = NGFVK_ENC2CMDBUF(enc);
+  ngfvk_commit_dispatch_sync_reqs(cmd_buf, indirect_buf);
+  ngfvk_execute_pending_binds(cmd_buf);
+  vkCmdDispatchIndirect(cmd_buf->vk_cmd_buffer, (VkBuffer)indirect_buf->alloc.obj_handle, offset);
+}
 
-  uint32_t nmax_pending_sync_reqs = 2u;
+static void
+ngfvk_process_draw_sync_reqs(ngf_cmd_buffer cmd_buf, bool indexed, ngf_buffer indirect_buf) {
+  uint32_t nmax_pending_sync_reqs = 3u;
   for (const ngfvk_virt_bind_range& r : cmd_buf->virt_bind_ops_ranges) {
     nmax_pending_sync_reqs += r.count;
   }
 
   ngfvk_sync_req_batch sync_req_batch;
   ngfvk_sync_req_batch_init(nmax_pending_sync_reqs, &sync_req_batch);
+
+  if (indirect_buf) {
+    const ngfvk_sync_req indirect_buf_sync_req = {
+        .barrier_masks =
+            {.access_mask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+             .stage_mask  = VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT},
+        .layout = VK_IMAGE_LAYOUT_UNDEFINED};
+    const ngfvk_sync_res indirect_buf_res = ngfvk_sync_res_from_buf(indirect_buf);
+    ngfvk_sync_req_batch_add_with_lookup(
+        &sync_req_batch,
+        cmd_buf,
+        &indirect_buf_res,
+        &indirect_buf_sync_req);
+  }
 
   const ngfvk_sync_req attr_buf_sync_req = {
       .barrier_masks =
@@ -5922,6 +5992,16 @@ extern "C" void ngf_cmd_draw(
   }
   cmd_buf->virt_bind_ops_ranges.clear();
   ngfvk_sync_req_batch_process(&sync_req_batch, cmd_buf);
+}
+
+extern "C" void ngf_cmd_draw(
+    ngf_render_encoder enc,
+    bool               indexed,
+    uint32_t           first_element,
+    uint32_t           nelements,
+    uint32_t           ninstances) NGF_NOEXCEPT {
+  ngf_cmd_buffer cmd_buf = NGFVK_ENC2CMDBUF(enc);
+  ngfvk_process_draw_sync_reqs(cmd_buf, indexed, NULL);
 
   const ngfvk_render_cmd cmd = {
       .data =
@@ -5931,6 +6011,21 @@ extern "C" void ngf_cmd_draw(
                 .ninstances    = ninstances,
                 .indexed       = indexed}},
       .type = NGFVK_RENDER_CMD_DRAW};
+  ngfvk_cmd_buf_add_render_cmd(cmd_buf, &cmd, true);
+}
+
+extern "C" void ngf_cmd_draw_indirect(
+    ngf_render_encoder enc,
+    bool               indexed,
+    const ngf_buffer   indirect_buf,
+    size_t             offset) NGF_NOEXCEPT {
+  ngf_cmd_buffer cmd_buf = NGFVK_ENC2CMDBUF(enc);
+  ngfvk_process_draw_sync_reqs(cmd_buf, indexed, indirect_buf);
+
+  const ngfvk_render_cmd cmd = {
+      .data =
+          {.draw_indirect = {.indirect_buf = indirect_buf, .offset = offset, .indexed = indexed}},
+      .type = NGFVK_RENDER_CMD_DRAW_INDIRECT};
   ngfvk_cmd_buf_add_render_cmd(cmd_buf, &cmd, true);
 }
 

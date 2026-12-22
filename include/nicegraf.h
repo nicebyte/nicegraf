@@ -2075,8 +2075,8 @@ typedef enum ngf_buffer_usage {
    * The buffer may be bound as a storage buffer. */
   NGF_BUFFER_USAGE_STORAGE_BUFFER = 0x40,
 
-  NGF_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT = 0x80,
-  NGF_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT = 0x100,
+  NGF_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT                        = 0x80,
+  NGF_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT               = 0x100,
   NGF_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT = 0x200,
 
   /** \ingroup ngf
@@ -2084,7 +2084,12 @@ typedef enum ngf_buffer_usage {
    * The backing allocation is dedicated (not suballocated) and its memory handle
    * can be queried with backend-specific handle getters.
    * Currently only supported by the Vulkan backend. */
-  NGF_BUFFER_USAGE_EXPORTABLE = 0x400
+  NGF_BUFFER_USAGE_EXPORTABLE = 0x400,
+
+  /** \ingroup ngf
+   * The buffer may be used as a source of indirect draw or dispatch arguments.
+   * See \ref ngf_cmd_draw_indirect and \ref ngf_cmd_dispatch_indirect for details. */
+  NGF_BUFFER_USAGE_INDIRECT_BUFFER = 0x800
 
 } ngf_buffer_usage;
 
@@ -3413,6 +3418,48 @@ void ngf_cmd_draw(
 /**
  * \ingroup ngf
  *
+ * Executes a single draw whose parameters are read from a buffer.
+ * This command is not supported by compute-type command buffers.
+ *
+ * For non-indexed draws, `indirect_buf` must contain the following at `offset` (16 bytes):
+ *
+ * ```
+ * uint32_t vertex_count;
+ * uint32_t instance_count;
+ * uint32_t first_vertex;
+ * uint32_t first_instance;
+ * ```
+ *
+ * For indexed draws, it must contain the following at `offset` (20 bytes):
+ *
+ * ```
+ * uint32_t index_count;
+ * uint32_t instance_count;
+ * uint32_t first_index;
+ * int32_t  vertex_offset;
+ * uint32_t first_instance;
+ * ```
+ *
+ * `first_index` is relative to the offset passed to \ref ngf_cmd_bind_index_buffer, and
+ * `vertex_offset` is added to each index before fetching vertex attributes.
+ *
+ * @param enc The render encoder to record the command into.
+ * @param indexed Indicates whether the draw uses the index buffer bound with \ref
+ *                ngf_cmd_bind_index_buffer.
+ * @param indirect_buf The buffer to read the draw parameters from. Must have been created with
+ *                     \ref NGF_BUFFER_USAGE_INDIRECT_BUFFER.
+ * @param offset The offset in `indirect_buf` at which the draw parameters start (in bytes). Must
+ *               be a multiple of 4.
+ */
+void ngf_cmd_draw_indirect(
+    ngf_render_encoder enc,
+    bool               indexed,
+    ngf_buffer         indirect_buf,
+    size_t             offset) NGF_NOEXCEPT;
+
+/**
+ * \ingroup ngf
+ *
  * Encodes a compute shader dispatch.
  * This command is not supported by draw-type buffers.
  *
@@ -3426,6 +3473,29 @@ void ngf_cmd_dispatch(
     uint32_t            x_threadgroups,
     uint32_t            y_threadgroups,
     uint32_t            z_threadgroups) NGF_NOEXCEPT;
+
+/**
+ * \ingroup ngf
+ *
+ * Encodes a compute shader dispatch whose threadgroup counts are read from a buffer.
+ * This command is not supported by draw-type command buffers.
+ *
+ * `indirect_buf` must contain the following at `offset` (12 bytes):
+ *
+ * ```
+ * uint32_t x_threadgroups;
+ * uint32_t y_threadgroups;
+ * uint32_t z_threadgroups;
+ * ```
+ *
+ * @param enc The encoder to record the command into.
+ * @param indirect_buf The buffer to read the threadgroup counts from. Must have been created with
+ *                     \ref NGF_BUFFER_USAGE_INDIRECT_BUFFER.
+ * @param offset The offset in `indirect_buf` at which the threadgroup counts start (in bytes).
+ *               Must be a multiple of 4.
+ */
+void ngf_cmd_dispatch_indirect(ngf_compute_encoder enc, ngf_buffer indirect_buf, size_t offset)
+    NGF_NOEXCEPT;
 
 /**
  * \ingroup ngf
