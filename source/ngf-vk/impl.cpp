@@ -5869,18 +5869,27 @@ extern "C" void ngf_destroy_render_target(ngf_render_target target) NGF_NOEXCEPT
     NGFI_FREE(target);
   }
 }
-extern "C" void ngf_cmd_dispatch(
-    ngf_compute_encoder enc,
-    uint32_t            x_threadgroups,
-    uint32_t            y_threadgroups,
-    uint32_t            z_threadgroups) NGF_NOEXCEPT {
-  ngf_cmd_buffer cmd_buf = NGFVK_ENC2CMDBUF(enc);
 
+static void ngfvk_commit_dispatch_sync_reqs(ngf_cmd_buffer cmd_buf, ngf_buffer indirect_buf) {
   ngfi::tmp_arena().reset();
 
   // Prepare a batch of sync requests by scanning all pending bind operations.
   ngfvk_sync_req_batch sync_req_batch;
-  ngfvk_sync_req_batch_init(cmd_buf->npending_bind_ops, &sync_req_batch);
+  ngfvk_sync_req_batch_init(cmd_buf->npending_bind_ops + 1u, &sync_req_batch);
+
+  if (indirect_buf) {
+    const ngfvk_sync_req indirect_buf_sync_req = {
+        .barrier_masks =
+            {.access_mask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+             .stage_mask  = VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT},
+        .layout = VK_IMAGE_LAYOUT_UNDEFINED};
+    const ngfvk_sync_res indirect_buf_res = ngfvk_sync_res_from_buf(indirect_buf);
+    ngfvk_sync_req_batch_add_with_lookup(
+        &sync_req_batch,
+        cmd_buf,
+        &indirect_buf_res,
+        &indirect_buf_sync_req);
+  }
 
   for (const ngf_resource_bind_op& bind_op_ref : cmd_buf->pending_bind_ops) {
     const ngf_resource_bind_op* bind_op  = &bind_op_ref;
@@ -5895,6 +5904,15 @@ extern "C" void ngf_cmd_dispatch(
 
   // Emit the necessary barriers prior to dispatch.
   ngfvk_sync_req_batch_commit(&sync_req_batch, cmd_buf);
+}
+
+extern "C" void ngf_cmd_dispatch(
+    ngf_compute_encoder enc,
+    uint32_t            x_threadgroups,
+    uint32_t            y_threadgroups,
+    uint32_t            z_threadgroups) NGF_NOEXCEPT {
+  ngf_cmd_buffer cmd_buf = NGFVK_ENC2CMDBUF(enc);
+  ngfvk_commit_dispatch_sync_reqs(cmd_buf, NULL);
 
   // Allocate and write descriptor sets.
   ngfvk_execute_pending_binds(cmd_buf);
@@ -5906,52 +5924,34 @@ extern "C" void
 ngf_cmd_dispatch_indirect(ngf_compute_encoder enc, const ngf_buffer indirect_buf, size_t offset)
     NGF_NOEXCEPT {
   ngf_cmd_buffer cmd_buf = NGFVK_ENC2CMDBUF(enc);
-
-  ngfi::tmp_arena().reset();
-
-  ngfvk_sync_req_batch sync_req_batch;
-  ngfvk_sync_req_batch_init(cmd_buf->npending_bind_ops + 1u, &sync_req_batch);
-
-  const ngfvk_sync_req indirect_sync_req = {
-      .barrier_masks =
-          {.access_mask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
-           .stage_mask  = VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT},
-      .layout = VK_IMAGE_LAYOUT_UNDEFINED};
-  const ngfvk_sync_res indirect_res = ngfvk_sync_res_from_buf(indirect_buf);
-  ngfvk_sync_req_batch_add_with_lookup(&sync_req_batch, cmd_buf, &indirect_res, &indirect_sync_req);
-
-  for (const ngf_resource_bind_op& bind_op_ref : cmd_buf->pending_bind_ops) {
-    const ngf_resource_bind_op* bind_op  = &bind_op_ref;
-    ngfvk_sync_req              sync_req = ngfvk_sync_req_for_bind_op(
-        bind_op,
-        (ngfvk_generic_pipeline*)(cmd_buf->active_compute_pipe));
-    if (sync_req.barrier_masks.stage_mask == 0u) { continue; }
-    const ngfvk_sync_res res = ngfvk_sync_res_from_bind_op(bind_op);
-    if (res.type == NGFVK_SYNC_RES_COUNT) { continue; }
-    ngfvk_sync_req_batch_add_with_lookup(&sync_req_batch, cmd_buf, &res, &sync_req);
-  }
-
-  ngfvk_sync_req_batch_commit(&sync_req_batch, cmd_buf);
+  ngfvk_commit_dispatch_sync_reqs(cmd_buf, indirect_buf);
   ngfvk_execute_pending_binds(cmd_buf);
-
   vkCmdDispatchIndirect(cmd_buf->vk_cmd_buffer, (VkBuffer)indirect_buf->alloc.obj_handle, offset);
 }
 
-extern "C" void ngf_cmd_draw(
-    ngf_render_encoder enc,
-    bool               indexed,
-    uint32_t           first_element,
-    uint32_t           nelements,
-    uint32_t           ninstances) NGF_NOEXCEPT {
-  ngf_cmd_buffer cmd_buf = NGFVK_ENC2CMDBUF(enc);
-
-  uint32_t nmax_pending_sync_reqs = 2u;
+static void
+ngfvk_process_draw_sync_reqs(ngf_cmd_buffer cmd_buf, bool indexed, ngf_buffer indirect_buf) {
+  uint32_t nmax_pending_sync_reqs = 3u;
   for (const ngfvk_virt_bind_range& r : cmd_buf->virt_bind_ops_ranges) {
     nmax_pending_sync_reqs += r.count;
   }
 
   ngfvk_sync_req_batch sync_req_batch;
   ngfvk_sync_req_batch_init(nmax_pending_sync_reqs, &sync_req_batch);
+
+  if (indirect_buf) {
+    const ngfvk_sync_req indirect_buf_sync_req = {
+        .barrier_masks =
+            {.access_mask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+             .stage_mask  = VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT},
+        .layout = VK_IMAGE_LAYOUT_UNDEFINED};
+    const ngfvk_sync_res indirect_buf_res = ngfvk_sync_res_from_buf(indirect_buf);
+    ngfvk_sync_req_batch_add_with_lookup(
+        &sync_req_batch,
+        cmd_buf,
+        &indirect_buf_res,
+        &indirect_buf_sync_req);
+  }
 
   const ngfvk_sync_req attr_buf_sync_req = {
       .barrier_masks =
@@ -5992,6 +5992,16 @@ extern "C" void ngf_cmd_draw(
   }
   cmd_buf->virt_bind_ops_ranges.clear();
   ngfvk_sync_req_batch_process(&sync_req_batch, cmd_buf);
+}
+
+extern "C" void ngf_cmd_draw(
+    ngf_render_encoder enc,
+    bool               indexed,
+    uint32_t           first_element,
+    uint32_t           nelements,
+    uint32_t           ninstances) NGF_NOEXCEPT {
+  ngf_cmd_buffer cmd_buf = NGFVK_ENC2CMDBUF(enc);
+  ngfvk_process_draw_sync_reqs(cmd_buf, indexed, NULL);
 
   const ngfvk_render_cmd cmd = {
       .data =
@@ -6010,66 +6020,7 @@ extern "C" void ngf_cmd_draw_indirect(
     const ngf_buffer   indirect_buf,
     size_t             offset) NGF_NOEXCEPT {
   ngf_cmd_buffer cmd_buf = NGFVK_ENC2CMDBUF(enc);
-
-  uint32_t nmax_pending_sync_reqs = 3u;
-  for (const ngfvk_virt_bind_range& r : cmd_buf->virt_bind_ops_ranges) {
-    nmax_pending_sync_reqs += r.count;
-  }
-
-  ngfvk_sync_req_batch sync_req_batch;
-  ngfvk_sync_req_batch_init(nmax_pending_sync_reqs, &sync_req_batch);
-
-  const ngfvk_sync_req indirect_buf_sync_req = {
-      .barrier_masks =
-          {.access_mask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
-           .stage_mask  = VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT},
-      .layout = VK_IMAGE_LAYOUT_UNDEFINED};
-  const ngfvk_sync_res indirect_buf_res = ngfvk_sync_res_from_buf(indirect_buf);
-  ngfvk_sync_req_batch_add_with_lookup(
-      &sync_req_batch,
-      cmd_buf,
-      &indirect_buf_res,
-      &indirect_buf_sync_req);
-
-  const ngfvk_sync_req attr_buf_sync_req = {
-      .barrier_masks =
-          {.access_mask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT,
-           .stage_mask  = VK_PIPELINE_STAGE_VERTEX_INPUT_BIT},
-      .layout = VK_IMAGE_LAYOUT_UNDEFINED};
-  if (cmd_buf->active_attr_buf) {
-    const ngfvk_sync_res attr_buf_res = ngfvk_sync_res_from_buf(cmd_buf->active_attr_buf);
-    ngfvk_sync_req_batch_add_with_lookup(
-        &sync_req_batch,
-        cmd_buf,
-        &attr_buf_res,
-        &attr_buf_sync_req);
-  }
-  if (indexed && cmd_buf->active_idx_buf) {
-    const ngfvk_sync_req idx_buf_sync_req = {
-        .barrier_masks =
-            {.access_mask = VK_ACCESS_INDEX_READ_BIT,
-             .stage_mask  = VK_PIPELINE_STAGE_VERTEX_INPUT_BIT},
-        .layout = VK_IMAGE_LAYOUT_UNDEFINED};
-    const ngfvk_sync_res idx_buf_res = ngfvk_sync_res_from_buf(cmd_buf->active_idx_buf);
-    ngfvk_sync_req_batch_add_with_lookup(&sync_req_batch, cmd_buf, &idx_buf_res, &idx_buf_sync_req);
-  }
-  cmd_buf->active_attr_buf = NULL;
-  cmd_buf->active_idx_buf  = NULL;
-
-  for (const ngfvk_virt_bind_range& r : cmd_buf->virt_bind_ops_ranges) {
-    for (uint32_t j = 0u; j < r.count; ++j) {
-      const ngfvk_render_cmd* render_cmd = &r.start[j];
-      assert(render_cmd->type == NGFVK_RENDER_CMD_BIND_RESOURCE);
-      const ngfvk_sync_req sync_req = ngfvk_sync_req_for_bind_op(
-          &render_cmd->data.bind_resource,
-          (ngfvk_generic_pipeline*)(cmd_buf->active_gfx_pipe));
-      if (sync_req.barrier_masks.stage_mask == 0u) { continue; }
-      const ngfvk_sync_res sync_res = ngfvk_sync_res_from_bind_op(&render_cmd->data.bind_resource);
-      ngfvk_sync_req_batch_add_with_lookup(&sync_req_batch, cmd_buf, &sync_res, &sync_req);
-    }
-  }
-  cmd_buf->virt_bind_ops_ranges.clear();
-  ngfvk_sync_req_batch_process(&sync_req_batch, cmd_buf);
+  ngfvk_process_draw_sync_reqs(cmd_buf, indexed, indirect_buf);
 
   const ngfvk_render_cmd cmd = {
       .data =
